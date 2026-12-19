@@ -108,15 +108,23 @@ def patch_kvr():
     w2 = cfg_get(dotconfig, "CONFIG_FIRMWARE_WIFI2_DRIVER") or "4.1"
     info("无线驱动: 5G=%s 2.4G=%s" % (w5, w2))
 
-    # 5G(MT7615) 与 2.4G(MT7603E) 分别对应两套 CONFIG 符号，均已在驱动 Makefile 中定义
+    # 5G(MT7615) 与 2.4G(MT7603E) 分别对应两套 CONFIG 符号。
+    # 2.4G 侧：4.1.X.X 驱动源码里 CATEGORY_WNM 枚举缺失（action.c: 'CATEGORY_WNM' undeclared），
+    # 开启后必然编译失败，故按 MT7603 实际支持情况保持关闭，仅开启 5G。
+    ENABLE_2G_KVR = False
     vars_ = [
         "CONFIG_DOT11R_FT_SUPPORT",
         "CONFIG_DOT11K_RRM_SUPPORT",
         "CONFIG_WNM_SUPPORT",
-        "CONFIG_MT7603E_DOT11R_FT_SUPPORT",
-        "CONFIG_MT7603E_DOT11K_RRM_SUPPORT",
-        "CONFIG_MT7603E_WNM_SUPPORT",
     ]
+    if ENABLE_2G_KVR:
+        vars_ += [
+            "CONFIG_MT7603E_DOT11R_FT_SUPPORT",
+            "CONFIG_MT7603E_DOT11K_RRM_SUPPORT",
+            "CONFIG_MT7603E_WNM_SUPPORT",
+        ]
+    else:
+        info("2.4G(MT7603) KVR 保持关闭：4.1.X.X 驱动缺少 CATEGORY_WNM 定义，开启会编译失败")
     txt = read(kcfg)
     for k in vars_:
         if re.search(r"^%s=y$" % k, txt, re.M):
@@ -144,6 +152,15 @@ def patch_kvr():
 
     # 板级配置落后于 Kconfig 时补齐新符号（否则 silentoldconfig 会中止）
     resolve_stale_symbols(kcfg)
+
+    if not ENABLE_2G_KVR:
+        for k in ("CONFIG_MT7603E_DOT11R_FT_SUPPORT",
+                  "CONFIG_MT7603E_DOT11K_RRM_SUPPORT",
+                  "CONFIG_MT7603E_WNM_SUPPORT"):
+            txt = read(kcfg)
+            if re.search(r"^%s=y$" % k, txt, re.M):
+                write(kcfg, re.sub(r"^%s=y$" % k, "# %s is not set" % k, txt, flags=re.M))
+                info("%s 回退为 not set" % k)
 
     # 打印最终功能开关
     cfg = read(os.path.join(TRUNK, ".config"))
