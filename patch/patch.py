@@ -69,13 +69,32 @@ def resolve_stale_symbols(kcfg):
         info("内核配置补入 %d 条缺失符号: %s" % (len(added), "; ".join(added[:6])))
     else:
         info("内核配置无缺失符号 (oldconfig rc=%s)" % p.returncode)
+    # 清掉本次试探留下的构建痕迹，交给正式构建重新生成
+    for junk in (".config", "include/config/auto.conf", "include/config/auto.conf.cmd",
+                 "include/config/kernel.release", "include/generated/autoconf.h"):
+        fp = os.path.join(kdir, junk)
+        if os.path.exists(fp):
+            os.remove(fp)
+
+
+def kernel_cfg_path():
+    """板级内核配置可能是 kernel-3.4.x.config，也可能由 CONFIG_FIRMWARE_KERNEL_CONFIG 指定"""
+    cfg = read(os.path.join(TRUNK, ".config"))
+    pid = cfg_get(cfg, "CONFIG_FIRMWARE_PRODUCT_ID").strip('"') or "JDC-1"
+    name = cfg_get(cfg, "CONFIG_FIRMWARE_KERNEL_CONFIG").strip('"')
+    base = os.path.join(TRUNK, "configs/boards", pid)
+    if name and os.path.exists(os.path.join(base, name)):
+        return os.path.join(base, name)
+    p = os.path.join(base, "kernel-3.4.x.config")
+    return p if os.path.exists(p) else ""
 
 
 def patch_kvr():
-    kcfg = os.path.join(TRUNK, "configs/boards/JDC-1/kernel-3.4.x.config")
-    if not os.path.exists(kcfg):
-        info("!! 找不到 %s，跳过 KVR" % kcfg)
+    kcfg = kernel_cfg_path()
+    if not kcfg or not os.path.exists(kcfg):
+        info("!! 找不到板级内核配置，跳过 KVR")
         return
+    info("板级内核配置: %s" % kcfg)
     dotconfig = read(os.path.join(TRUNK, ".config"))
     w5 = cfg_get(dotconfig, "CONFIG_FIRMWARE_WIFI5_DRIVER") or "5.0.5.1"
     w2 = cfg_get(dotconfig, "CONFIG_FIRMWARE_WIFI2_DRIVER") or "4.1"
