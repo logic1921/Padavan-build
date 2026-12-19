@@ -72,14 +72,22 @@ def patch_kvr():
     write(kcfg, txt)
 
     # 确认驱动源码里确实带 rrm/wnm/ft 实现（避免开启后编译找不到文件）
+    dir_map = {"4.1": "4.1.X.X"}
     for ver, sub, tag in ((w5, "mt7615/embedded/common", "5G"), (w2, "mt76x3/common", "2.4G")):
-        base = os.path.join(TRUNK, "proprietary/rt_wifi/rtpci", ver, sub)
+        base = os.path.join(TRUNK, "proprietary/rt_wifi/rtpci", dir_map.get(ver, ver), sub)
         need = ["rrm.c", "wnm.c"]
         miss = [n for n in need if not os.path.exists(os.path.join(base, n))]
         if miss:
             info("!! %s 驱动 %s 缺少 %s（KVR 可能编译失败）" % (tag, ver, ",".join(miss)))
         else:
             info("%s 驱动 %s 具备 rrm/wnm 源码，KVR 可编译" % (tag, ver))
+
+    # 打印最终功能开关
+    cfg = read(os.path.join(TRUNK, ".config"))
+    for k in ("CONFIG_FIRMWARE_INCLUDE_LANG_CN", "CONFIG_FIRMWARE_INCLUDE_SMBD",
+              "CONFIG_FIRMWARE_INCLUDE_SMBD36", "CONFIG_FIRMWARE_INCLUDE_TTYD",
+              "CONFIG_FIRMWARE_INCLUDE_ZEROTIER", "CONFIG_FIRMWARE_INCLUDE_DUFS"):
+        info("最终开关 %s=%s" % (k, cfg_get(cfg, k) or "(未设置)"))
 
 
 # ---------------------------------------------------------------- 2. dufs ---
@@ -156,10 +164,23 @@ def patch_dufs():
 
 # ------------------------------------------------------- 3. 中文词典校验 ---
 CN_FALLBACK = {
+    # 菜单标题（来源：原厂 JDC-1 固件 CN.dict + 页面上下文核对）
+    "menu5_20": "广告管理", "menu5_20_1": "Adbyby Plus+",
+    "menu5_23_1": "阿里DDNS",
     "menu5_25": "内网穿透", "menu5_26": "Koolproxy", "menu5_27": "文件管理",
-    "menu5_28": "AdGuardHome", "menu5_29": "DNS服务", "menu5_30": "穿透服务",
-    "menu5_31": "音乐解锁", "menu5_32": "Zerotier", "menu5_33": "阿里云盘",
-    "menu5_34": "SQM流控", "menu5_35": "WireGuard", "menu5_36": "阿里云盘",
+    "menu5_28": "AdGuardHome", "menu5_29": "DNS服务",
+    "menu5_30": "内网穿透", "menu5_31": "音乐解锁",
+    "menu5_32": "ZEROTIER", "menu5_32_1": "Zerotier",
+    "menu5_33": "阿里云盘",
+    "menu5_34": "DDNSTO远程穿透", "menu5_34_1": "FRPC",
+    "menu5_35": "WireGuard", "menu5_35_1": "WireGuard",
+    "menu5_36": "阿里云盘", "menu5_37": "SQM流控",
+    "Device_type_04_NAS": "NAS",
+    # JS 校验提示
+    "JS_PSK64Hex_kr": "Wi-Fi 密码不符合安全要求！",
+    "JS_short_username": "名称太短！",
+    "JS_validPWD": "密码长度必须为 8~63 位，并同时包含字母、数字和特殊字符。",
+    "JS_validhostname": "名称只能包含字母、数字、连字符和下划线，且必须以字母或数字开头。",
 }
 
 
