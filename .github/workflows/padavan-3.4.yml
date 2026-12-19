@@ -238,6 +238,10 @@ jobs:
         echo '更新版本号时间'
         #########################################################################################
 
+    - name: 集成dufs / 开启KVR / 补全中文词典
+      run: |
+        sudo python3 $GITHUB_WORKSPACE/patch/patch.py $WORK_PATH
+
     - name: 编译固件
       run: |
         cd $WORK_PATH/trunk
@@ -256,6 +260,12 @@ jobs:
         echo "FIRMWARE=$PWD" >> $GITHUB_ENV
         echo "status=success" >> $GITHUB_OUTPUT
         
+    - name: 固件体积报告
+      run: |
+        echo "==== 固件产物 ===="
+        ls -l $FIRMWARE_PATH
+        for f in $FIRMWARE_PATH/*.trx ; do echo "TRX: $f  $(stat -c %s $f) 字节"; done
+
     - name : 上传包
       uses: actions/upload-artifact@main
       if: steps.organize.outputs.status == 'success'

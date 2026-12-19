@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Padavan 3.4 (JDC-1) 云编译补丁脚本
+1) 打开 MT7615(5G)/MT7603(2.4G) 驱动的 802.11k/v/r (KVR) 支持
+2) 集成 dufs：新增 user/dufs 包、挂进 user/Makefile、开机自启
+3) 校验/补全 WebUI 中文词典，避免 <#menu5_xx#> 之类裸标签
+用法: patch.py <源码根目录>  例如 patch.py /opt/padavan-3.4
+"""
+import os
+import re
+import shutil
+import sys
+
+ROOT = sys.argv[1] if len(sys.argv) > 1 else "/opt/padavan-3.4"
+TRUNK = os.path.join(ROOT, "trunk")
+HERE = os.path.dirname(os.path.abspath(__file__))
+FILES = os.path.normpath(os.path.join(HERE, "..", "files"))
+
+
+def info(msg):
+    print("[patch] " + msg, flush=True)
+
+
+def read(p):
+    with open(p, "r", encoding="utf-8", errors="surrogateescape") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(p, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(s)
+
+
+def cfg_get(dotconfig, key):
+    m = re.search(r"^%s=(.*)$" % re.escape(key), dotconfig, re.M)
+    return m.group(1).strip() if m else ""
+
+
+# ---------------------------------------------------------------- 1. KVR ----
+def patch_kvr():
+    kcfg = os.path.join(TRUNK, "configs/boards/JDC-1/kernel-3.4.x.config")
+    if not os.path.exists(kcfg):
+        info("!! 找不到 %s，跳过 KVR" % kcfg)
+        return
+    dotconfig = read(os.path.join(TRUNK, ".config"))
+    w5 = cfg_get(dotconfig, "CONFIG_FIRMWARE_WIFI5_DRIVER") or "5.0.5.1"
+    w2 = cfg_get(dotconfig, "CONFIG_FIRMWARE_WIFI2_DRIVER") or "4.1"
+    info("无线驱动: 5G=%s 2.4G=%s" % (w5, w2))
+
+    # 5G(MT7615) 与 2.4G(MT7603E) 分别对应两套 CONFIG 符号，均已在驱动 Makefile 中定义
+    vars_ = [
+        "CONFIG_DOT11R_FT_SUPPORT",
+        "CONFIG_DOT11K_RRM_SUPPORT",
+        "CONFIG_WNM_SUPPORT",
+        "CONFIG_MT7603E_DOT11R_FT_SUPPORT",
+        "CONFIG_MT7603E_DOT11K_RRM_SUPPORT",
+        "CONFIG_MT7603E_WNM_SUPPORT",
+    ]
+    txt = read(kcfg)
+    for k in vars_:
+        if re.search(r"^%s=y$" % k, txt, re.M):
+            info("%s 已经是 y" % k)
+            continue
+        new = re.sub(r"^# %s is not set$" % k, "%s=y" % k, txt, flags=re.M)
+        if new == txt:
+            txt = txt.rstrip("\n") + "\n%s=y\n" % k
+            info("%s 原文件中没有该行，已追加 =y" % k)
+        else:
+            txt = new
+            info("%s: is not set -> y" % k)
+    write(kcfg, txt)
+
+    # 确认驱动源码里确实带 rrm/wnm/ft 实现（避免开启后编译找不到文件）
+    for ver, sub, tag in ((w5, "mt7615/embedded/common", "5G"), (w2, "mt76x3/common", "2.4G")):
+        base = os.path.join(TRUNK, "proprietary/rt_wifi/rtpci", ver, sub)
+        need = ["rrm.c", "wnm.c"]
+        miss = [n for n in need if not os.path.exists(os.path.join(base, n))]
+        if miss:
+            info("!! %s 驱动 %s 缺少 %s（KVR 可能编译失败）" % (tag, ver, ",".join(miss)))
+        else:
+            info("%s 驱动 %s 具备 rrm/wnm 源码，KVR 可编译" % (tag, ver))
+
+
+# ---------------------------------------------------------------- 2. dufs ---
+DUFS_MAKEFILE = """SRC_NAME=dufs-prebuilt
+THISDIR = $(shell pwd)
+
+all:
+\t@echo "dufs: 使用预编译 mipsel 静态二进制，无需交叉编译"
+
+clean:
+\t@echo "dufs: nothing to clean"
+
+romfs:
+\t$(ROMFSINST) -p 755 $(THISDIR)/dufs.bin /usr/sbin/dufs
+\t$(ROMFSINST) -p 755 $(THISDIR)/dufs.sh /usr/bin/dufs.sh
+"""
+
+AUTOSTART_HOOK = """
+if [ "$(nvram get dufs_enable)" != "0" ] ; then
+logger -t "自动启动" "正在启动dufs文件服务"
+/usr/bin/dufs.sh start
+fi
+"""
+
+
+def patch_dufs():
+    pkg = os.path.join(TRUNK, "user/dufs")
+    os.makedirs(pkg, exist_ok=True)
+    for src, dst, mode in (("dufs", "dufs.bin", 0o755), ("dufs.sh", "dufs.sh", 0o755)):
+        s = os.path.join(FILES, src)
+        if not os.path.exists(s):
+            info("!! 缺少文件 %s" % s)
+            continue
+        d = os.path.join(pkg, dst)
+        shutil.copyfile(s, d)
+        os.chmod(d, mode)
+        info("已放置 %s (%d 字节)" % (d, os.path.getsize(d)))
+    write(os.path.join(pkg, "Makefile"), DUFS_MAKEFILE)
+
+    # user/Makefile 注册软件包
+    um_path = os.path.join(TRUNK, "user/Makefile")
+    um = read(um_path)
+    if "CONFIG_FIRMWARE_INCLUDE_DUFS" not in um:
+        m = re.search(r"^dir_\$\(CONFIG_FIRMWARE_INCLUDE_TTYD\).*$", um, re.M)
+        line = "dir_$(CONFIG_FIRMWARE_INCLUDE_DUFS)\t\t+= dufs\n"
+        if m:
+            um = um[: m.end()] + "\n" + line + um[m.end():]
+            info("user/Makefile: 已在 ttyd 之后注册 dufs")
+        else:
+            um = um.rstrip("\n") + "\n" + line
+            info("user/Makefile: 已追加 dufs 注册")
+        write(um_path, um)
+    else:
+        info("user/Makefile: dufs 已注册")
+
+    # .config 打开开关
+    cfg_path = os.path.join(TRUNK, ".config")
+    cfg = read(cfg_path)
+    cfg = re.sub(r"^CONFIG_FIRMWARE_INCLUDE_DUFS=.*\n?", "", cfg, flags=re.M)
+    cfg = cfg.rstrip("\n") + "\nCONFIG_FIRMWARE_INCLUDE_DUFS=y\n"
+    write(cfg_path, cfg)
+    info(".config: CONFIG_FIRMWARE_INCLUDE_DUFS=y")
+
+    # 开机自启
+    as_path = os.path.join(TRUNK, "user/scripts/autostart.sh")
+    if os.path.exists(as_path):
+        asc = read(as_path)
+        if "dufs.sh start" not in asc:
+            write(as_path, asc.rstrip("\n") + "\n" + AUTOSTART_HOOK)
+            info("autostart.sh: 已加入 dufs 开机启动")
+        else:
+            info("autostart.sh: dufs 启动项已存在")
+
+
+# ------------------------------------------------------- 3. 中文词典校验 ---
+CN_FALLBACK = {
+    "menu5_25": "内网穿透", "menu5_26": "Koolproxy", "menu5_27": "文件管理",
+    "menu5_28": "AdGuardHome", "menu5_29": "DNS服务", "menu5_30": "穿透服务",
+    "menu5_31": "音乐解锁", "menu5_32": "Zerotier", "menu5_33": "阿里云盘",
+    "menu5_34": "SQM流控", "menu5_35": "WireGuard", "menu5_36": "阿里云盘",
+}
+
+
+def parse_dict(path):
+    d = {}
+    if not os.path.exists(path):
+        return d
+    for line in read(path).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        d[k.strip()] = v
+    return d
+
+
+def check_dict():
+    dict_dir = os.path.join(TRUNK, "user/www/dict")
+    cn_path = os.path.join(dict_dir, "CN.dict")
+    if not os.path.exists(cn_path):
+        info("!! 未找到 CN.dict")
+        return
+    en = {}
+    for name in ("EN.header", "EN.footer"):
+        en.update(parse_dict(os.path.join(dict_dir, name)))
+    cn = parse_dict(cn_path)
+
+    keys = set()
+    www = os.path.join(TRUNK, "user/www")
+    for dirpath, _dirs, files in os.walk(www):
+        for fn in files:
+            if not fn.lower().endswith((".asp", ".js", ".htm", ".html")):
+                continue
+            try:
+                txt = read(os.path.join(dirpath, fn))
+            except Exception:
+                continue
+            keys.update(re.findall(r"<#([A-Za-z0-9_]+)#>", txt))
+
+    missing_cn = sorted(k for k in keys if k not in cn)
+    info("WebUI 引用词条 %d 个，CN.dict 缺失 %d 个" % (len(keys), len(missing_cn)))
+
+    add = []
+    still = []
+    for k in missing_cn:
+        if k in CN_FALLBACK:
+            add.append((k, CN_FALLBACK[k]))
+        elif k in en and en[k].strip():
+            add.append((k, en[k]))
+        else:
+            still.append(k)
+    if add:
+        lines = ["", "# ---- 云编译补丁：补全缺失词条 ----"]
+        for k, v in add:
+            lines.append("%s=%s" % (k, v))
+        write(cn_path, read(cn_path).rstrip("\n") + "\n" + "\n".join(lines) + "\n")
+        info("已补全 %d 条：%s" % (len(add), ",".join(k for k, _ in add)))
+    if still:
+        info("仍无译文的词条（EN 也没有，保留原样）：%s" % ",".join(still))
+    if not add and not still:
+        info("CN.dict 无缺失，无需补全")
+
+
+def main():
+    info("源码目录: %s" % ROOT)
+    patch_kvr()
+    patch_dufs()
+    check_dict()
+    info("补丁完成")
+
+
+if __name__ == "__main__":
+    main()
