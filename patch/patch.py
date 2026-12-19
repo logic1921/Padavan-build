@@ -10,6 +10,7 @@ Padavan 3.4 (JDC-1) 云编译补丁脚本
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else "/opt/padavan-3.4"
@@ -38,6 +39,38 @@ def cfg_get(dotconfig, key):
 
 
 # ---------------------------------------------------------------- 1. KVR ----
+def resolve_stale_symbols(kcfg):
+    """板级 kernel config 落后于 Kconfig 时，silentoldconfig 会因新符号(NEW)直接中止。
+    用 make oldconfig 走一遍默认值，把新增符号补回板级配置。"""
+    kdir = os.path.join(TRUNK, "linux-3.4.x")
+    if not os.path.isdir(kdir):
+        return
+    before = read(kcfg)
+    shutil.copyfile(kcfg, os.path.join(kdir, ".config"))
+    env = dict(os.environ, ARCH="mips")
+    cmd = "yes '' | make oldconfig"
+    try:
+        p = subprocess.run(cmd, shell=True, cwd=kdir, env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        out = p.stdout.decode("utf-8", "replace")
+    except Exception as e:  # noqa
+        info("!! oldconfig 执行异常: %s" % e)
+        return
+    new_conf = os.path.join(kdir, ".config")
+    if not os.path.exists(new_conf):
+        info("!! oldconfig 未产出 .config (rc=%s)" % p.returncode)
+        return
+    after = read(new_conf)
+    have = set(before.splitlines())
+    added = [ln for ln in after.splitlines()
+             if ln and ln not in have and (ln.startswith("CONFIG_") or ln.startswith("# CONFIG_"))]
+    if added:
+        write(kcfg, before.rstrip("\n") + "\n" + "\n".join(added) + "\n")
+        info("内核配置补入 %d 条缺失符号: %s" % (len(added), "; ".join(added[:6])))
+    else:
+        info("内核配置无缺失符号 (oldconfig rc=%s)" % p.returncode)
+
+
 def patch_kvr():
     kcfg = os.path.join(TRUNK, "configs/boards/JDC-1/kernel-3.4.x.config")
     if not os.path.exists(kcfg):
@@ -81,6 +114,9 @@ def patch_kvr():
             info("!! %s 驱动 %s 缺少 %s（KVR 可能编译失败）" % (tag, ver, ",".join(miss)))
         else:
             info("%s 驱动 %s 具备 rrm/wnm 源码，KVR 可编译" % (tag, ver))
+
+    # 板级配置落后于 Kconfig 时补齐新符号（否则 silentoldconfig 会中止）
+    resolve_stale_symbols(kcfg)
 
     # 打印最终功能开关
     cfg = read(os.path.join(TRUNK, ".config"))
