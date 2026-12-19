@@ -307,10 +307,61 @@ def check_dict():
         info("CN.dict 无缺失，无需补全")
 
 
+
+# ----------------------------------------------------- 4. 驱动兼容性修正 ---
+def tame_wifi_driver():
+    """开启 WNM/RRM 后会编译到旧代码：修正未初始化的 os_alloc_mem 调用，
+    并放宽 -Werror，避免 gcc-13 把历史告警当错误。"""
+    rtpci = os.path.join(TRUNK, "proprietary/rt_wifi/rtpci")
+    dirs = [d for d in (os.path.join(rtpci, "4.1.X.X"), os.path.join(rtpci, "5.0.5.1"))
+            if os.path.isdir(d)]
+    fixed = 0
+    for d in dirs:
+        for dp, _sub, fs in os.walk(d):
+            for fn in fs:
+                if not fn.endswith(".c"):
+                    continue
+                fp = os.path.join(dp, fn)
+                try:
+                    t = read(fp)
+                except Exception:
+                    continue
+                if "os_alloc_mem(Buf, (UCHAR **)&Buf" in t:
+                    write(fp, t.replace("os_alloc_mem(Buf, (UCHAR **)&Buf",
+                                        "os_alloc_mem(NULL, (UCHAR **)&Buf"))
+                    fixed += 1
+    info("驱动源码修正 os_alloc_mem 未初始化调用: %d 个 .c 文件" % fixed)
+
+    mks = 0
+    for d in dirs:
+        for dp, _sub, fs in os.walk(d):
+            for fn in fs:
+                if not fn.startswith("Makefile"):
+                    continue
+                fp = os.path.join(dp, fn)
+                try:
+                    t = read(fp)
+                except Exception:
+                    continue
+                if "-Werror" in t:
+                    write(fp, t.replace("-Werror", "-Wno-error"))
+                    mks += 1
+    info("驱动 Makefile 去 -Werror: %d 个文件" % mks)
+
+    for mk in (os.path.join(rtpci, "4.1.X.X/mt76x3_ap/Makefile"),
+               os.path.join(rtpci, "5.0.5.1/mt7615_ap/Makefile")):
+        if os.path.exists(mk):
+            t = read(mk)
+            if "EXTRA_CFLAGS += -Wno-error" not in t:
+                write(mk, t.rstrip("\n") + "\nEXTRA_CFLAGS += -Wno-error\n")
+                info("追加 -Wno-error: %s" % os.path.relpath(mk, TRUNK))
+
+
 def main():
     info("源码目录: %s" % ROOT)
     patch_kvr()
     patch_dufs()
+    tame_wifi_driver()
     check_dict()
     info("补丁完成")
 
