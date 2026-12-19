@@ -69,12 +69,11 @@ def resolve_stale_symbols(kcfg):
         info("内核配置补入 %d 条缺失符号: %s" % (len(added), "; ".join(added[:6])))
     else:
         info("内核配置无缺失符号 (oldconfig rc=%s)" % p.returncode)
-    # 清掉本次试探留下的构建痕迹，交给正式构建重新生成
-    for junk in (".config", "include/config/auto.conf", "include/config/auto.conf.cmd",
-                 "include/config/kernel.release", "include/generated/autoconf.h"):
-        fp = os.path.join(kdir, junk)
-        if os.path.exists(fp):
-            os.remove(fp)
+    # 用 git 把内核树恢复到干净状态，避免残留的生成文件干扰正式构建
+    for cmd in ("git checkout -- . ", "git clean -fdxq"):
+        subprocess.run(cmd, shell=True, cwd=kdir,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    info("内核树已恢复干净状态")
 
 
 def kernel_cfg_path():
