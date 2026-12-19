@@ -74,6 +74,15 @@ def resolve_stale_symbols(kcfg):
         subprocess.run(cmd, shell=True, cwd=kdir,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     info("内核树已恢复干净状态")
+    # 源码树缺少 include/linux/autoconf.h 兼容软链（mmc 等驱动会 #include <linux/autoconf.h>）
+    link = os.path.join(kdir, "include/linux/autoconf.h")
+    if not os.path.exists(link):
+        os.makedirs(os.path.join(kdir, "include/generated"), exist_ok=True)
+        try:
+            os.symlink("../generated/autoconf.h", link)
+            info("已补 include/linux/autoconf.h -> ../generated/autoconf.h 软链")
+        except Exception as e:  # noqa
+            info("!! 软链创建失败: %s" % e)
 
 
 def kernel_cfg_path():
