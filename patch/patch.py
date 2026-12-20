@@ -111,12 +111,17 @@ def patch_kvr():
     # 5G(MT7615) 与 2.4G(MT7603E) 分别对应两套 CONFIG 符号。
     # 2.4G 侧：4.1.X.X 驱动源码里 CATEGORY_WNM 枚举缺失（action.c: 'CATEGORY_WNM' undeclared），
     # 开启后必然编译失败，故按 MT7603 实际支持情况保持关闭，仅开启 5G。
+    ENABLE_5G_KVR = False
     ENABLE_2G_KVR = False
-    vars_ = [
-        "CONFIG_DOT11R_FT_SUPPORT",
-        "CONFIG_DOT11K_RRM_SUPPORT",
-        "CONFIG_WNM_SUPPORT",
-    ]
+    vars_ = []
+    if ENABLE_5G_KVR:
+        vars_ += [
+            "CONFIG_DOT11R_FT_SUPPORT",
+            "CONFIG_DOT11K_RRM_SUPPORT",
+            "CONFIG_WNM_SUPPORT",
+        ]
+    else:
+        info("5G KVR 关闭（保守版：先确认固件能正常启动）")
     if ENABLE_2G_KVR:
         vars_ += [
             "CONFIG_MT7603E_DOT11R_FT_SUPPORT",
@@ -153,6 +158,13 @@ def patch_kvr():
     # 板级配置落后于 Kconfig 时补齐新符号（否则 silentoldconfig 会中止）
     resolve_stale_symbols(kcfg)
 
+    if not ENABLE_5G_KVR:
+        for k in ("CONFIG_DOT11R_FT_SUPPORT", "CONFIG_DOT11K_RRM_SUPPORT", "CONFIG_WNM_SUPPORT"):
+            txt = read(kcfg)
+            if re.search(r"^%s=y$" % k, txt, re.M):
+                write(kcfg, re.sub(r"^%s=y$" % k, "# %s is not set" % k, txt, flags=re.M))
+                info("%s 回退为 not set" % k)
+
     if not ENABLE_2G_KVR:
         for k in ("CONFIG_MT7603E_DOT11R_FT_SUPPORT",
                   "CONFIG_MT7603E_DOT11K_RRM_SUPPORT",
@@ -186,7 +198,7 @@ romfs:
 """
 
 AUTOSTART_HOOK = """
-if [ "$(nvram get dufs_enable)" != "0" ] ; then
+if [ "$(nvram get dufs_enable)" = "1" ] ; then
 logger -t "自动启动" "正在启动dufs文件服务"
 /usr/bin/dufs.sh start
 fi
@@ -378,7 +390,7 @@ def main():
     info("源码目录: %s" % ROOT)
     patch_kvr()
     patch_dufs()
-    tame_wifi_driver()
+    # tame_wifi_driver()  # 保守版：不改动任何驱动源码
     check_dict()
     info("补丁完成")
 
